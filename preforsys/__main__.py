@@ -5,7 +5,6 @@ if __name__ == '__main__':
     from PIL import Image
     import cv2
     from .processing import *
-    from .analysis import *
 
     def positive_int(value):
         try:
