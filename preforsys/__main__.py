@@ -1,10 +1,11 @@
 if __name__ == '__main__':
-    import importlib.metadata
-    #import forsys as fs
     import argparse
     import os
     import numpy as np
     from PIL import Image
+    import cv2
+    from .processing import *
+    from .analysis import *
 
     def positive_int(value):
         try:
@@ -21,7 +22,7 @@ if __name__ == '__main__':
 
     parser = argparse.ArgumentParser(description="preForsys command line interface.")
     
-    parser.add_argument("-f", "--folder", type=str,
+    parser.add_argument("-f", "--folder", type=str, required=True,
                         help="Path to the folder containing the input images.")
 
     parser.add_argument("-sf", "--save_folder", type=str,
@@ -34,7 +35,7 @@ if __name__ == '__main__':
     
     parser.add_argument("-b", "--border", type=positive_int,
                         help="Add a border of the specified number of pixels to the images. Default is 2.",
-                        default=2)
+                        const=2, default=None, nargs="?")
     
     parser.add_argument("-c", "--clusters", action="store_true",
                         help="Automatically detect multiple cell clusters and split \
@@ -51,28 +52,22 @@ if __name__ == '__main__':
     #
     # Crear carpetas
     #
-    save_folder = ""
     if args.save_folder is not None:
-        if not os.path.exists(args.save_folder):
-            save_folder = args.save_folder
-            os.makedirs(save_folder, exist_ok=True)
-            print("Saving outputs at:", save_folder)
-
+        save_folder = args.save_folder
     else:
-        save_folder = args.folder + "_fixed"
-        os.makedirs(save_folder, exist_ok=True)
-        print("Output folder created:", save_folder)
-
+        save_folder = args.folder.rstrip("/\\") + "_fixed"
+    
+    os.makedirs(save_folder, exist_ok=True)
+    print("Saving outputs at:", save_folder)
+    
 
     # find microscopies
-    elements_in_folder = os.listdir(args.folder)
-    sub_folders = filter(lambda x: os.path.isdir(os.path.join(args.folder,
-                                                              x)),
-                         elements_in_folder)
-    sub_folders = sorted(list(sub_folders))
+    sub_folders = sorted(
+        x for x in os.listdir(args.folder)
+        if os.path.isdir(os.path.join(args.folder, x))
+    )
 
     segmentations = {}
-    problematic_folders={}
 
     for sf in sub_folders:
         elements_in_sf = os.listdir(os.path.join(args.folder, sf))
@@ -80,6 +75,7 @@ if __name__ == '__main__':
                                    elements_in_sf))
         npy_elements = list(filter(lambda x: x.endswith(".npy"),
                                    elements_in_sf))
+        
         if "handCorrection.tif" in tif_elements:
             element_tif = os.path.join(args.folder, sf, "handCorrection.tif")
             segmentations[sf] = element_tif
@@ -96,58 +92,57 @@ if __name__ == '__main__':
                                              npy_elements[0])
         else:
             print(f"No suitable or too many segmentations found in {sf}. Skipping.")
-            problematic_folders[sf] = "No suitable or too many segmentations"
 
-    frames = {}
-    time = 0
-    image_sizes = []
-    original_images = []
+    for microscopy_name, segmentation_path in segmentations.items():
+        save_subfolder = os.path.join(save_folder, microscopy_name)
+        os.makedirs(save_subfolder, exist_ok=True)
+        out_path = os.path.join(save_subfolder, os.path.basename(segmentation_path))
 
-    for microscopy_name, segmentation_file in segmentations.items():
-        microscopy_path = os.path.join(args.folder, f"{microscopy_name}.tif")
-        if os.path.exists(microscopy_path):
-            im_ori_fp = Image.open(microscopy_path).convert("L")
-            image_sizes.append(im_ori_fp.size)
-            im_ori = np.array(im_ori_fp)
-            original_images.append(im_ori)
-            im_ori_fp.close()
+        # Cargar (una sola vez)
+        if segmentation_path.endswith(".npy"):
+            data = np.load(segmentation_path, allow_pickle=True).item()
+            arr = data["masks"]
         else:
-            if segmentation_file.endswith(".npy"):
-                im_for_size = np.load(segmentation_file,
-                                      allow_pickle=True).item()
-                shaper = im_for_size["masks"].shape
-                image_sizes.append(shaper[::-1])
-            elif segmentation_file.endswith(".tif"):
-                with Image.open(segmentation_file) as im_segment_open:
-                    image_sizes.append(im_segment_open.size)
-            else:
-                print(f"Unsupported file format in {microscopy_name}.")
+            data = None
+            arr = cv2.imread(segmentation_path, cv2.IMREAD_UNCHANGED)
+            if arr is None:
+                print(f"No se pudo leer {segmentation_path}. Skipping.")
+                continue
 
-        # HAcer analisis si hay problema en la segmentacion
+        # Make analysis if requested
         if args.analyse:
-            if segmentation_file.endswith(".npy"):
-                im_segment = np.load(segmentation_file,
+            if segmentation_path.endswith(".npy"):
+                im_segment = np.load(segmentation_path,
                                      allow_pickle=True).item()
                 masks = im_segment["masks"]
                 if masks.ndim != 3:
                     print(f"Segmentation in {microscopy_name} does not have 3 dimensions. Skipping analysis.")
-                    problematic_folders[microscopy_name] = "Segmentation does not have 3 dimensions"
                     continue
                 num_cells = masks.shape[0]
                 if num_cells == 0:
                     print(f"No cells detected in {microscopy_name}.")
-                    problematic_folders[microscopy_name] = "No cells detected"
                     continue
-            elif segmentation_file.endswith(".tif"):
-                with Image.open(segmentation_file) as im_segment_open:
+            elif segmentation_path.endswith(".tif"):
+                with Image.open(segmentation_path) as im_segment_open:
                     masks = np.array(im_segment_open)
                     if masks.ndim != 2:
                         print(f"Segmentation in {microscopy_name} does not have 2 dimensions. Skipping analysis.")
-                        problematic_folders[microscopy_name] = "Segmentation does not have 2 dimensions"
                         continue
                     unique_labels = np.unique(masks)
                     num_cells = len(unique_labels) - (1 if 0 in unique_labels else 0)
                     if num_cells == 0:
                         print(f"No cells detected in {microscopy_name}.")
-                        problematic_folders[microscopy_name] = "No cells detected"
                         continue
+        # Make modifications if requested
+        print(arr[0:10, 0:10])
+        if args.border:
+            axes = (1, 2) if segmentation_path.endswith(".npy") else (0, 1)
+            arr = add_border(arr, args.border, axes)
+
+        # Save modified segmentation
+        
+        if segmentation_path.endswith(".npy"):
+            data["masks"] = arr
+            np.save(out_path, data)
+        else:
+            cv2.imwrite(out_path, arr)
